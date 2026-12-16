@@ -9,7 +9,9 @@
 @media(max-width:440px){nav button{font-size:12px;padding:9px 3px}.actions button{flex-basis:43%}.tile i{display:none}.actions svg{display:none}.filters select{font-size:13px}.tile{min-height:78px}.bottom{gap:5px}.bottom button{font-size:13px;padding:7px}}
 @media print{@page{size:A4 landscape;margin:10mm}body:has(dialog[open]){overflow:visible}.chips button{display:inline-flex!important}article .scroll{max-height:none;overflow:visible}dialog .head,dialog .bottom{display:none}article table td,article table th{font-size:10px;padding:4px;white-space:normal}.words{min-width:0}tr{break-inside:avoid}}
 
-</style></head><body><header><div class="wrap nav"><div class="brand"><b dir="ltr">LEADSC</b><span>متابعة الأداء</span></div><nav id="tabs"></nav><div id="tools"></div></div></header><main class="wrap" id="app">جارٍ تحميل المحافظ…</main><dialog id="pop"></dialog><div id="toast" role="status"></div><script>function norm(x){return String(x).trim().replace(/[\u064B-\u065Fـ\s]/g,'').replace(/[إأآ]/g,'ا').replace(/ى/g,'ي').toLowerCase()}
+</style></head><body><header><div class="wrap nav"><div class="brand"><b dir="ltr">LEADSC</b><span>متابعة الأداء</span></div><nav id="tabs"></nav><div id="tools"></div></div></header><main class="wrap" id="app">جارٍ تحميل المحافظ…</main><dialog id="pop"></dialog><div id="toast" role="status"></div><script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-auth-compat.js"></script><script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-database-compat.js"></script><script>
+const CONFIG={"apiKey":"AIzaSyCM4UbRUrkBuzBfhEtATpN3cVWv9qtBpsw","authDomain":"leadsc-wallets.firebaseapp.com","databaseURL":"https://leadsc-wallets-default-rtdb.europe-west1.firebasedatabase.app","projectId":"leadsc-wallets","storageBucket":"leadsc-wallets.firebasestorage.app","messagingSenderId":"64632008168","appId":"1:64632008168:web:258f22d704200ec6e4885d"};
+function norm(x){return String(x).trim().replace(/[\u064B-\u065Fـ\s]/g,'').replace(/[إأآ]/g,'ا').replace(/ى/g,'ي').toLowerCase()}
 function check(ok,msg){if(!ok)throw Error(msg)}
 function amount(x,max=100){return Number.isFinite(x)&&x>=0&&x<=max&&Math.abs(x*100-Math.round(x*100))<1e-7}
 function rnd(x){return Math.round(x*100)/100}
@@ -30,6 +32,7 @@ const opts=(v=-1,all=true)=>`${all?'<option value="-1">جميع المحافظ</
 const search=(ph='ابحث بالاسم أو الكود')=>`<div class="search">${ic('search')}<input id="q" placeholder="${ph}" aria-label="${ph}" value="${esc(q)}" oninput="q=this.value;refresh()"></div>`
 let previewOnly=false,db,rev=0,calc,tab=0,q='',filter=-1,order=0,busy=false,dirty=false,timer,out,activeRows
 function dialog(title,content,actions='',small=false){
+ if(busy)return
  pop.className=small?'small':'';pop.innerHTML=`<div class="head"><h2 class="grow">${title}</h2>${btn('إغلاق','dismiss()','plain','close')}</div><div class="pad">${content}</div><div class="bottom"><span id="error" class="err grow" role="alert"></span>${actions}</div>`
  if(!pop.open)pop.showModal();pop.scrollTop=0;dirty=false
 }
@@ -144,7 +147,101 @@ function deficits(c,key){
  return changes(c).filter(([a,r])=>a&&r&&a.key!==key&&a.use>r.avail)
 }
 function backup(){file('LEADSC_Backup_'+today()+'_v'+rev+'.json',JSON.stringify(db,null,2),'application/json')}
-function start(){
+let authClient, cloudRef, remote, online=false, ready=false, latest, sdkReady=false
+function gate(note=''){
+ $('tabs').innerHTML=$('tools').innerHTML=''
+ app.innerHTML=`<section class="box" style="max-width:490px;margin:6vh auto;padding:clamp(20px,5vw,36px);text-align:right">
+ <div style="color:#007567;font-weight:700">LEADSC · متابعة الأداء</div>
+ <h1 style="margin:12px 0">محافظ الدرجات</h1>
+ <p>سجّل الدخول بحساب Google لفتح سجلك الخاص ومتابعة درجاتك من أي جهاز.</p>
+ <button style="width:100%;margin:22px 0 14px" id="enterCloud" class="primary" onclick="login()" ${sdkReady?'':'disabled'}>${sdkReady?'تسجيل الدخول باستخدام Google':'جارٍ الاتصال…'}</button>
+ <p role="alert" class="err" id="loginError">${esc(note)}</p>
+ <p>يبدأ كل حساب بسجل فارغ. يمكنك إضافة المشاركين أو استيراد نسخة من إدارة البيانات.</p>
+ <hr><button class="plain" onclick="startLocal()">فتح السجل المحلي على هذا المتصفح</button><p>السجل المحلي منفصل عن حساب Google ولا تتم مزامنته.</p></section>`
+}
+async function login(){
+ const b=$('enterCloud');b.disabled=true
+ try{
+  const provider=new firebase.auth.GoogleAuthProvider()
+  provider.setCustomParameters({prompt:'select_account'})
+  await authClient.signInWithPopup(provider)
+ }catch(e){
+  if($('loginError'))$('loginError').textContent=e.code==='auth/popup-closed-by-user'?'أُغلقت نافذة الدخول.':e.code==='auth/popup-blocked'?'اسمح بالنوافذ المنبثقة وافتح الرابط من المتصفح.':'تعذر تسجيل الدخول. حاول مجدداً. '+e.code
+ }finally{b.disabled=false}
+}
+async function logout(){
+ if(busy||dirty&&!confirm('تجاهل التغييرات غير المحفوظة؟'))return
+ dirty=false
+ if(cloudRef)cloudRef.off()
+ ready=false;if(pop.open)pop.close()
+ app.textContent='جارٍ الخروج…'
+ if(authClient)await authClient.signOut()
+ location.reload()
+}
+function cloudError(){
+ if(pop.open)pop.close()
+ $('tabs').innerHTML=$('tools').innerHTML=''
+ app.innerHTML='<div class="notice">تعذّر فتح السجل السحابي. تحقّق من اتصالك وأعد المحاولة.<button onclick="location.reload()">إعادة المحاولة</button><button onclick="logout()">خروج</button></div>'
+}
+function connection(){
+ if($('cloudStatus'))$('cloudStatus').textContent=!online?'انقطع الاتصال · بانتظار عودته':busy?'جارٍ الحفظ…':latest&&latest.rev>rev?'يوجد تحديث من جهاز آخر':'متصل · مزامنة مفعّلة'
+}
+function receive(){
+ if(!cloudRef||!ready||busy||dirty||pop.open||!latest||latest.rev<=rev)return connection()
+ try{
+  const next=prepare(JSON.parse(latest.payload))
+  db=next;rev=latest.rev;stampRev=latest.token
+  draw();connection()
+ }catch{cloudError()}
+}
+pop.addEventListener('close',receive)
+async function start(){
+ if(location.hash==='#local')return startLocal()
+ gate()
+ try{
+  firebase.initializeApp(CONFIG)
+  authClient=firebase.auth()
+  await authClient.setPersistence(firebase.auth.Auth.Persistence.SESSION)
+  authClient.onAuthStateChanged(user=>{
+   if(!user){if(cloudRef)return location.reload();sdkReady=true;return gate()}
+   operator=user.email
+   app.textContent='جارٍ فتح سجلك الخاص…'
+   remote=firebase.database()
+   cloudRef=remote.ref('wallets/'+user.uid)
+   remote.ref('.info/connected').on('value',s=>{online=!!s.val();connection()})
+   cloudRef.on('value',s=>{
+    latest=s.val()
+    if(!ready){
+     ready=true;db=prepare(initial)
+     if(!latest)draw()
+    }
+    receive()
+   },cloudError)
+  },cloudError)
+ }catch{
+  gate('لم يكتمل الاتصال بخدمة الدخول. حدّث الصفحة للمحاولة مجدداً.')
+  $('enterCloud').disabled=false;$('enterCloud').textContent='إعادة المحاولة';$('enterCloud').onclick=()=>location.reload()
+ }
+}
+function returnHome(){location.replace(location.pathname);location.reload()}
+function startLocal(){
+ if(location.hash!=='#local') {location.replace(location.pathname+'#local');location.reload();return}
+ localStart()
+}
+async function pushRecord(d,token){
+ check(online,'انتظر عودة الاتصال قبل الحفظ.')
+ check((latest?.rev||0)===rev,'تغيّر السجل على جهاز آخر. أغلق النافذة وراجع التحديث.')
+ const payload=JSON.stringify(d)
+ check(payload.length<=4000000,'تجاوز السجل سعة الحفظ. نزّل نسخة احتياطية.')
+ connection()
+ let result=await cloudRef.transaction(current=>{
+  if((current?.rev||0)!==rev||(current?.token||'')!==stampRev)return
+  return {rev:rev+1,token,payload}
+ },undefined,false)
+ check(result.committed,'تغيّر السجل على جهاز آخر. أغلق النافذة وراجع التحديث.')
+}
+
+function localStart(){
  try{
   let saved
   try{saved=localStorage.getItem(storageKey)||localStorage.getItem('leadsc.wallet.c1.v1');operator=sessionStorage.getItem('leadsc.operator')||''}catch{sessionOnly=true}
@@ -164,21 +261,21 @@ function setActor(){
  pop.close();draw();window.afterName?.()
 }
 function switchActor(){operator='';try{sessionStorage.removeItem('leadsc.operator')}catch{};draw();requireActor(null)}
-function save(data,desc,extra={}){
- if(busy)return;busy=true
+async function save(data,desc,extra={}){
+ if(busy)return;busy=true;pop.inert=true
  try{
   check(operator,'حدّد اسم المنفذ');let d=clone(data),c=compute(d)
   let diff=changes(c).map(pair=>pair.map(r=>r?[r.key,r.id,r.v,r.earn,r.use,r.final,r.old,r.end,r.name,r.date,r.delta,r.kind,r.why,r.t,r.rank,r.counted]:null))
   d.log.unshift({at:now(),actor:operator,desc,diff,...extra});snapshots(d,c)
   let token=uid(),state=JSON.stringify({db:d,rev:rev+1,token})
-  if(!sessionOnly){
+  if(cloudRef){await pushRecord(d,token)}else if(!sessionOnly){
    let a=JSON.parse(localStorage.getItem(storageKey)||localStorage.getItem('leadsc.wallet.c1.v1')||'{"rev":0}')
    check(a.rev===rev&&(a.token||'')===stampRev,'تغيرت البيانات في نافذة أخرى. أعد تحميل الصفحة.')
    localStorage.setItem(storageKey,state)
   }
   stampRev=token;rev++;db=d;dirty=false;pop.close();draw()
-  msg(sessionOnly?'حُفظ مؤقتاً. نزّل نسخة قبل المغادرة.':'تم الحفظ في هذا المتصفح')
- }catch(e){err('تعذر الحفظ. '+e.message)}finally{busy=false}
+  msg(cloudRef?'تم الحفظ في حسابك':sessionOnly?'حُفظ مؤقتاً. نزّل نسخة قبل المغادرة.':'تم الحفظ في هذا المتصفح')
+ }catch(e){err('تعذر الحفظ. '+e.message)}finally{pop.inert=false;busy=false;receive()}
 }
 
 const groups=()=>[...new Set(db.people.map(p=>batch(p.id)))].sort((a,b)=>a-b)
@@ -194,7 +291,7 @@ function draw(){
  let titles=['محافظ الدرجات','الاختبارات',G,'سجل الحركات']
  $('tabs').innerHTML=[1,0,2,3].map(i=>btn(titles[i],`go(${i})`,tab===i?'active':'',['wallet','test','star','log'][i])).join('')
  $('tools').innerHTML=btn('إدارة البيانات','manage()','','people')+btn('القواعد','help()','','help')
- app.innerHTML=`<div class="title"><div><h1>${titles[tab]}</h1><p>${['اختر اسم المشارك لعرض بطاقة الأداء وسجل كل محفظة.','تُحتسب المكافآت ويُصرف الرصيد عند اعتماد النتائج.','محفظة مستقلة للمكافآت الاستثنائية وخصومات الالتزام.','تفاصيل الإضافة والصرف والخصم حسب تاريخ الحركة.'][tab]}</p></div><div class="actions">${btn('نسخة احتياطية','backup()','','export')}${btn('تصدير Excel','xlsx(book)','', 'export')}${tab!==2?btn('إضافة اختبار','edit()',tab===1?'primary':'','add'):''}${tab!==1?btn('إضافة حركة','move()',tab===1?'':'primary','add'):''}</div></div>
+ app.innerHTML=`<div class="row" style="flex-wrap:wrap;margin-bottom:12px"><span class="grow" style="overflow-wrap:anywhere">${cloudRef?'<bdi>'+esc(operator)+'</bdi> · <span id="cloudStatus"></span>':'سجل محلي على هذا المتصفح'}</span>${cloudRef?btn('تسجيل الخروج','logout()','mini'):btn('صفحة الدخول','returnHome()','mini')}</div><div class="title"><div><h1>${titles[tab]}</h1><p>${['اختر اسم المشارك لعرض بطاقة الأداء وسجل كل محفظة.','تُحتسب المكافآت ويُصرف الرصيد عند اعتماد النتائج.','محفظة مستقلة للمكافآت الاستثنائية وخصومات الالتزام.','تفاصيل الإضافة والصرف والخصم حسب تاريخ الحركة.'][tab]}</p></div><div class="actions">${btn('نسخة احتياطية','backup()','','export')}${btn('تصدير Excel','xlsx(book)','', 'export')}${tab!==2?btn('إضافة اختبار','edit()',tab===1?'primary':'','add'):''}${tab!==1?btn('إضافة حركة','move()',tab===1?'':'primary','add'):''}</div></div>
  <div class="grid" id="cards" ${tab===0||tab===2?'':'hidden'}></div>
  ${sessionOnly?'<div class="notice">التخزين الدائم غير متاح هنا. نزّل نسخة احتياطية قبل الإغلاق، أو افتح الملف في متصفح مستقل.</div>':''}
  ${!db.people.length?`<div class="info row"><div class="grow"><b>ابدأ بإضافة المشاركين</b><p>يمكنك أيضاً استيراد السجل من نسخة JSON أو من ملف LEADSC الأصلي. استخدم نسخة JSON لنقل آخر التعديلات.</p></div>${btn('إضافة أو استيراد','manage()','primary','people')}</div>`:''}
@@ -204,8 +301,8 @@ function draw(){
  <select aria-label="الدفعة" onchange="cohort=this.value;refresh()">${groupOptions(cohort)}</select>
  ${tab===2?'':`<select aria-label="المحفظة" onchange="filter=+this.value;refresh()">${opts(filter)}${tab!==1?`<option value="${db.types.length}" ${filter===db.types.length?'selected':''}>${G}</option>`:''}</select>`}
  ${tab===0?`<select aria-label="الترتيب" onchange="order=+this.value;refresh()">${['حسب الكود','الأعلى رصيداً','الأقل رصيداً','رصيد غير صفري'].map((n,i)=>`<option value="${i}" ${order===i?'selected':''}>${n}</option>`).join('')}</select>`:''}</div><div id="data"></div></section>
- <div class="foot"><span>الحفظ ${sessionOnly?'مؤقت':'محلي على هذا المتصفح'} · الإصدار ${rev} · ${btn(operator?esc(operator)+' · تغيير المنفّذ':'تحديد اسم المنفّذ','switchActor()','plain mini')}</span><div>${btn('فحص الصرف','repair()','plain mini')}${btn('سجل التدقيق','audit()','plain mini','log')}</div></div>`
- refresh()
+ <div class="foot"><span>الحفظ ${cloudRef?'في حسابك':sessionOnly?'مؤقت':'محلي على هذا المتصفح'} · الإصدار ${rev} · ${cloudRef?'':btn(operator?esc(operator)+' · تغيير المنفّذ':'تحديد اسم المنفّذ','switchActor()','plain mini')}</span><div>${btn('فحص الصرف','repair()','plain mini')}${btn('سجل التدقيق','audit()','plain mini','log')}</div></div>`
+ refresh();connection()
 }
 function report(rows){
  return [['الكود','الاسم','التاريخ','الاختبار','المحفظة','الأصلية','الترتيب','السابق','المكتسب','المتاح','المستخدم','النهائية','المتبقي','ضمن التقييم','وزن النوع ٪','المنفّذ','وقت التسجيل في بغداد','المرجع'],...rows.map(r=>[code(r.id),person(r.id).name,r.date,r.name,db.types[r.t],r.v,r.rank,r.old,r.earn,r.avail,r.use,r.final,r.end,yes(r.counted),r.counted?db.weights[r.t]??'':'',r.manual?.actor||r.actor,(r.manual?.at||r.at)?stamp(r.manual?.at||r.at):'',r.key])]
@@ -482,13 +579,13 @@ function commitMove(){
 
 function manage(){
  if(!requireActor(manage))return
- dialog('إدارة البيانات',`<div class="row"><h3 class="grow">المنفّذ · ${esc(operator)}</h3>${btn('تغيير الاسم','switchActor()','mini')}</div>
+ dialog('إدارة البيانات',`<div class="row"><h3 class="grow">المنفّذ · ${esc(operator)}</h3>${cloudRef?'':btn('تغيير الاسم','switchActor()','mini')}</div>
  <div class="split"><div><h3>أنواع الأنشطة والأوزان</h3><p>تطبّق الأوزان على متوسط النتائج النهائية المحتسبة لكل نوع. اترك الوزن فارغاً إن لم يُعتمد. تفعيل المكافآت يخص الاختبارات الجديدة فقط.</p>
  ${table(['نوع الاختبار','تفعيل المكافآت','الوزن ٪'],db.types.map((t,i)=>tr([esc(t),flag('en'+i,'',db.enabled[i],`aria-label="مكافآت ${esc(t)}"`),input('wt'+i,db.weights[i]??'','—','inputmode="decimal" aria-label="الوزن"')])).join(''),'edit')}
  <div class="row">${input('kind','','نوع اختبار جديد','maxlength="80" class="grow"')}${btn('حفظ الأنواع والأوزان','saveTypes()','primary mini')}</div></div>
  <div><h3>إضافة مشارك أو تصحيح الاسم</h3><select id="pick" onchange="pickPerson()"><option value="">مشارك جديد</option>${db.people.map(p=>`<option value="${p.id}">${code(p.id)} · ${esc(p.name)}</option>`).join('')}</select>
  <div class="row">${field('رقم الدفعة',input('pg',cohort||1,'','inputmode="numeric"'))}${field('آخر أرقام الكود',input('pid','','مثال 97','inputmode="numeric"'))}</div>${field('الاسم',input('pname','','الاسم الثلاثي','maxlength="100"'))}${btn('حفظ المشارك','addPerson()','mini primary')}
- <hr><h3>النسخ الاحتياطي والاستعادة</h3><p>استخدم الملف نفسه في المسار والمتصفح نفسيهما. احفظ نسخة JSON في مكان خاص قبل الانتقال إلى جهاز آخر. تُقبل النسخ السابقة ويُعاد حساب الصرف وفق القواعد الجديدة.</p>
+ <hr><h3>النسخ الاحتياطي والاستعادة</h3><p>احفظ نسخة JSON في مكان خاص. لاستيراد بيانات من المتصفح افتح السجل المحلي أولاً ونزّل نسخة منه، ثم سجّل الدخول واستعد النسخة. تُقبل النسخ السابقة ويُعاد حساب الصرف وفق القواعد الجديدة.</p>
  ${btn('تنزيل نسخة','backup()','mini','export')}${field('استعادة نسخة JSON أو استيراد ملف LEADSC الأصلي','<input type="file" accept=".json,.html" id="restore" onchange="restoreFile(this)">')}
  <div class="info">ملف الإدارة يحتوي بيانات الجميع. للمشاركة الفردية افتح كشف الحساب ونزّل بطاقة القراءة فقط.</div></div></div>`)
 }
@@ -521,8 +618,8 @@ async function restoreFile(el){
    src=match[1]
   }
   let raw=JSON.parse(src),d=prepare(raw.db||raw),c=compute(d)
-  if(confirm(`استعادة ${d.exams.length} اختبار و${d.people.length} مشاركاً و${d.moves.length} عملية تميز؟ يوجد ${c.pending.length} صرف غير مكتمل. ستُنزل نسخة احتياطية إذا كان هناك مشاركون في السجل الحالي.`)){
-   if(db.people.length)backup();q='';filter=-1;cohort='';tab=0;save(d,'استعادة السجل')
+  if(confirm(`${cloudRef?"سيتم استبدال سجل حسابك السحابي بالبيانات المستوردة. ":""}استعادة ${d.exams.length} اختبار و${d.people.length} مشاركاً و${d.moves.length} عملية تميز؟ يوجد ${c.pending.length} صرف غير مكتمل. ستُنزل نسخة احتياطية إذا كان هناك مشاركون في السجل الحالي.`)){
+   if(db.people.length)backup();q='';filter=-1;cohort='';tab=0;await save(d,'استعادة السجل')
   }
  }catch(e){err('تعذرت الاستعادة. '+e.message)}el.value=''
 }
@@ -547,7 +644,7 @@ function approve(){
  save(d,'اعتماد الأرصدة الأولية · '+d.exams.length+' اختبار')
 }
 function help(){
- dialog('قواعد المحافظ',`<ul><li>تُمنح 5 درجات لأعلى عشرة في كل اختبار مؤهل وجميع المتعادلين مع العاشر. إذا كان العدد أقل من عشرة، يفوز الجميع. الفراغ غياب والصفر درجة.</li><li>تضاف المكافأة إلى رصيد النوع نفسه، ويُصرف تلقائياً ما يكمل 100 أو كامل المتاح. مثال · عند 97 تُصرف 3 من 5. إذا كانت النتيجة التالية 80 دون مكافأة، تصبح 82.</li><li>ترتيب الاختبارات بالتاريخ ثم أسبقية الإدخال. يتطلب خفض صرف سابق يتجاوز الرصيد بعد التصحيح مراجعة موثقة.</li><li>توقيف المكافأة لا يمنع صرف الرصيد السابق. دخول النتيجة في التقييم مستقل عن المكافأة.</li><li>التميز والالتزام محفظة منفصلة. للخصم اختر مرجعاً ثابتاً للنشاط وصرّح بأثره في درجته، فهذه النسخة لا تقرأ سجلات الواجبات الخارجية.</li><li>الحفظ محلي. نزّل نسخة JSON بعد التغييرات. لا ترسل ملف الإدارة للمشاركين. نزّل بطاقة فردية للقراءة فقط لكل مشارك.</li></ul>`,'',true)
+ dialog('قواعد المحافظ',`<ul><li>تُمنح 5 درجات لأعلى عشرة في كل اختبار مؤهل وجميع المتعادلين مع العاشر. إذا كان العدد أقل من عشرة، يفوز الجميع. الفراغ غياب والصفر درجة.</li><li>تضاف المكافأة إلى رصيد النوع نفسه، ويُصرف تلقائياً ما يكمل 100 أو كامل المتاح. مثال · عند 97 تُصرف 3 من 5. إذا كانت النتيجة التالية 80 دون مكافأة، تصبح 82.</li><li>ترتيب الاختبارات بالتاريخ ثم أسبقية الإدخال. يتطلب خفض صرف سابق يتجاوز الرصيد بعد التصحيح مراجعة موثقة.</li><li>توقيف المكافأة لا يمنع صرف الرصيد السابق. دخول النتيجة في التقييم مستقل عن المكافأة.</li><li>التميز والالتزام محفظة منفصلة. للخصم اختر مرجعاً ثابتاً للنشاط وصرّح بأثره في درجته، فهذه النسخة لا تقرأ سجلات الواجبات الخارجية.</li><li>${cloudRef?'الحفظ في حساب Google المتصل.':'الحفظ محلي.'} نزّل نسخة JSON بعد التغييرات. لا ترسل ملف الإدارة للمشاركين. نزّل بطاقة فردية للقراءة فقط لكل مشارك.</li></ul>`,'',true)
 }
 
 // Offline Excel export. Minimal OOXML workbook in an uncompressed ZIP container.
